@@ -1548,6 +1548,24 @@ impl LanguageServer for Backend {
                     actions.push(action);
                 }
 
+                // Offer to bump copyright years for holders who have
+                // committed to debian/ more recently than recorded. Needs an
+                // on-disk source root to inspect git history.
+                if let Some(source_root) = params.text_document.uri.to_file_path().and_then(|p| {
+                    p.parent()
+                        .and_then(|debian| debian.parent())
+                        .map(|root| root.to_path_buf())
+                }) {
+                    if let Some(action) = copyright::year_bump::get_year_bump_action(
+                        &params.text_document.uri,
+                        src,
+                        &parsed,
+                        &source_root,
+                    ) {
+                        actions.push(action);
+                    }
+                }
+
                 // Add field casing fixes. For source.fixAll, scan the whole
                 // document and ignore the diagnostics filter.
                 let (issues, diagnostics_filter): (_, &[Diagnostic]) = if wants_fix_all {
