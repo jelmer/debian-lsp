@@ -5,6 +5,7 @@
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use ::udd::{sqlx, Popcon};
 use lru::LruCache;
 use tokio::sync::RwLock;
 
@@ -21,11 +22,6 @@ pub struct PopconCache {
     pool: crate::udd::SharedPool,
     /// Map from package name to install count. `None` means "looked up, not found".
     inst_by_package: LruCache<String, Option<u32>>,
-}
-
-#[derive(sqlx::FromRow)]
-struct PopconRow {
-    insts: Option<i32>,
 }
 
 impl PopconCache {
@@ -63,28 +59,25 @@ impl PopconCache {
     }
 
     async fn fetch_inst_count(&mut self, package: &str) {
-        let row: Option<PopconRow> =
-            match sqlx::query_as("SELECT insts FROM popcon WHERE package = $1 LIMIT 1")
-                .bind(package)
-                .fetch_optional(&*self.pool)
-                .await
-            {
-                Ok(row) => row,
-                Err(e) => {
-                    tracing::warn!(package, error = %e, "UDD popcon query failed");
-                    return;
-                }
-            };
+        let row: Option<Popcon> = match sqlx::query_as(
+            "SELECT package, insts, vote, olde, recent, nofiles \
+             FROM popcon WHERE package = $1 LIMIT 1",
+        )
+        .bind(package)
+        .fetch_optional(&self.pool)
+        .await
+        {
+            Ok(row) => row,
+            Err(e) => {
+                tracing::warn!(package, error = %e, "UDD popcon query failed");
+                return;
+            }
+        };
 
-        match row {
-            Some(PopconRow { insts: Some(n) }) => {
-                self.inst_by_package
-                    .put(package.to_string(), u32::try_from(n).ok());
-            }
-            _ => {
-                self.inst_by_package.put(package.to_string(), None);
-            }
-        }
+        let count = row
+            .and_then(|row| row.insts)
+            .and_then(|n| u32::try_from(n).ok());
+        self.inst_by_package.put(package.to_string(), count);
     }
 
     /// Insert a cached entry for testing purposes.

@@ -1,6 +1,7 @@
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use ::udd::sqlx::{self, postgres::PgRow, Row};
 use lru::LruCache;
 use tokio::sync::RwLock;
 
@@ -63,7 +64,6 @@ struct CachedLaunchpadBugDetails {
     done: bool,
 }
 
-#[derive(sqlx::FromRow)]
 pub struct BugRow {
     id: i32,
     title: Option<String>,
@@ -72,6 +72,20 @@ pub struct BugRow {
     tags: Option<String>,
     forwarded: Option<String>,
     submitter: Option<String>,
+}
+
+impl sqlx::FromRow<'_, PgRow> for BugRow {
+    fn from_row(row: &PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            title: row.try_get("title")?,
+            severity: row.try_get("severity")?,
+            done: row.try_get("done")?,
+            tags: row.try_get("tags")?,
+            forwarded: row.try_get("forwarded")?,
+            submitter: row.try_get("submitter")?,
+        })
+    }
 }
 
 impl BugCache {

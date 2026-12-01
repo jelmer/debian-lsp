@@ -641,6 +641,7 @@ mod tests {
     fn patch_and_field_definitions_carry_enclosing_range() {
         let text = "Author: Jane <jane@example.org>\nDescription: Fix the thing\nForwarded: no\n\n--- a/foo\n+++ b/foo\n@@ -1 +1 @@\n-a\n+b\n";
         let doc = index_patch(
+            Path::new("/nonexistent"),
             text,
             "debian/patches/p.patch",
             "hello",
@@ -678,8 +679,15 @@ mod tests {
         // `From` is the git-format-patch alias for `Author`; its email links too.
         let text =
             "From: Jane Doe <jane@example.org>\n\n--- a/foo\n+++ b/foo\n@@ -1 +1 @@\n-a\n+b\n";
-        let doc = index_patch(text, "debian/patches/p.patch", "hello", None, "p.patch")
-            .expect("patch document");
+        let doc = index_patch(
+            Path::new("/nonexistent"),
+            text,
+            "debian/patches/p.patch",
+            "hello",
+            None,
+            "p.patch",
+        )
+        .expect("patch document");
         let want = symbols::identity("jane@example.org");
         assert!(
             doc.occurrences.iter().any(|o| o.symbol == want),
