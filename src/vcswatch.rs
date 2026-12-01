@@ -6,6 +6,7 @@
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use ::udd::sqlx;
 use lru::LruCache;
 use tokio::sync::RwLock;
 
@@ -22,12 +23,6 @@ pub struct VcsWatchCache {
     pool: crate::udd::SharedPool,
     /// Map from VCS URL to packaged version. `None` means "looked up, not found".
     version_by_url: LruCache<String, Option<String>>,
-}
-
-#[derive(sqlx::FromRow)]
-struct VcsWatchRow {
-    url: Option<String>,
-    version: Option<String>,
 }
 
 impl VcsWatchCache {
@@ -63,10 +58,10 @@ impl VcsWatchCache {
     }
 
     async fn fetch_version_for_url(&mut self, url: &str) {
-        let row: Option<VcsWatchRow> =
+        let row: Option<(Option<String>, Option<String>)> =
             match sqlx::query_as("SELECT url, version::text FROM vcswatch WHERE url = $1 LIMIT 1")
                 .bind(url)
-                .fetch_optional(&*self.pool)
+                .fetch_optional(&self.pool)
                 .await
             {
                 Ok(row) => row,
@@ -77,10 +72,7 @@ impl VcsWatchCache {
             };
 
         match row {
-            Some(VcsWatchRow {
-                url: Some(row_url),
-                version,
-            }) => {
+            Some((Some(row_url), version)) => {
                 self.version_by_url.put(row_url, version);
             }
             _ => {

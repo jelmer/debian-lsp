@@ -3,6 +3,7 @@
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use ::udd::sqlx;
 use lru::LruCache;
 use tokio::sync::RwLock;
 
@@ -67,20 +68,6 @@ pub fn new_shared_cve_cache(pool: SharedPool) -> SharedCveCache {
     Arc::new(RwLock::new(CveCache::new(pool)))
 }
 
-#[derive(sqlx::FromRow)]
-struct IssueRow {
-    description: Option<String>,
-    scope: Option<String>,
-    bug: Option<i32>,
-}
-
-#[derive(sqlx::FromRow)]
-struct ReleaseRow {
-    release: String,
-    status: Option<String>,
-    fixed_version: Option<String>,
-}
-
 /// Look up a CVE summary scoped to `source`, fetching from UDD on a cache miss.
 ///
 /// `source` scopes the per-release status; pass the source package the CVE is
@@ -104,14 +91,14 @@ pub async fn cve_summary(cache: &SharedCveCache, id: &str, source: &str) -> Opti
 
 /// Query UDD for a single CVE's details scoped to a source package.
 async fn fetch_cve(pool: &SharedPool, id: &str, source: &str) -> Option<CveSummary> {
-    let issue: Option<IssueRow> = match sqlx::query_as(
+    let issue = match sqlx::query_as::<_, (Option<String>, Option<String>, Option<i32>)>(
         "SELECT description, scope::text AS scope, bug \
          FROM security_issues WHERE issue = $1 \
          ORDER BY (source = $2) DESC LIMIT 1",
     )
     .bind(id)
     .bind(source)
-    .fetch_optional(&**pool)
+    .fetch_optional(pool)
     .await
     {
         Ok(row) => row,
@@ -121,16 +108,16 @@ async fn fetch_cve(pool: &SharedPool, id: &str, source: &str) -> Option<CveSumma
         }
     };
 
-    let issue = issue?;
+    let (description, scope, bug) = issue?;
 
-    let releases: Vec<ReleaseRow> = match sqlx::query_as(
+    let releases = match sqlx::query_as(
         "SELECT release, status::text AS status, fixed_version \
          FROM security_issues_releases WHERE issue = $1 AND source = $2 \
          ORDER BY release",
     )
     .bind(id)
     .bind(source)
-    .fetch_all(&**pool)
+    .fetch_all(pool)
     .await
     {
         Ok(rows) => rows,
@@ -142,15 +129,15 @@ async fn fetch_cve(pool: &SharedPool, id: &str, source: &str) -> Option<CveSumma
 
     Some(CveSummary {
         id: id.to_owned(),
-        description: issue.description,
-        scope: issue.scope,
-        bug: issue.bug.and_then(|b| u32::try_from(b).ok()),
+        description,
+        scope,
+        bug: bug.and_then(|b| u32::try_from(b).ok()),
         releases: releases
             .into_iter()
-            .map(|r| CveReleaseStatus {
-                release: r.release,
-                status: r.status,
-                fixed_version: r.fixed_version,
+            .map(|(release, status, fixed_version)| CveReleaseStatus {
+                release,
+                status,
+                fixed_version,
             })
             .collect(),
     })

@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use ::udd::sqlx;
 use tokio::sync::RwLock;
 
 /// Thread-safe shared cache for maintainer identity lookups.
@@ -16,11 +17,6 @@ pub struct MaintainerCache {
     pool: crate::udd::SharedPool,
     /// Distinct maintainer identities fetched from UDD, or `None` if not yet fetched.
     maintainers: Option<Vec<String>>,
-}
-
-#[derive(sqlx::FromRow)]
-struct MaintainerRow {
-    maintainer: String,
 }
 
 impl MaintainerCache {
@@ -41,13 +37,13 @@ impl MaintainerCache {
     }
 
     async fn fetch_maintainers(&mut self) {
-        let rows: Vec<MaintainerRow> = match sqlx::query_as(
+        let rows: Vec<String> = match sqlx::query_scalar(
             "SELECT DISTINCT maintainer FROM sources \
              WHERE release = 'sid' \
              ORDER BY maintainer \
              LIMIT 5000",
         )
-        .fetch_all(&*self.pool)
+        .fetch_all(&self.pool)
         .await
         {
             Ok(rows) => rows,
@@ -58,7 +54,7 @@ impl MaintainerCache {
             }
         };
 
-        self.maintainers = Some(rows.into_iter().map(|r| r.maintainer).collect());
+        self.maintainers = Some(rows);
     }
 
     /// Insert cached entries for testing purposes.

@@ -1,3 +1,5 @@
+use ::udd::sqlx;
+
 use super::{BugCache, BugRow, CachedDebbugsBugDetails};
 
 /// Debian bug data returned to completion providers.
@@ -38,7 +40,7 @@ impl BugCache {
              ORDER BY id",
         )
         .bind(source_package)
-        .fetch_all(&*self.pool)
+        .fetch_all(&self.pool)
         .await
         {
             Ok(rows) => rows,
@@ -148,7 +150,7 @@ impl BugCache {
              LIMIT 1",
         )
         .bind(id as i32)
-        .fetch_optional(&**pool)
+        .fetch_optional(pool)
         .await
         {
             Ok(row) => row,
@@ -232,7 +234,7 @@ impl BugCache {
              ORDER BY id",
         )
         .bind(binary_package)
-        .fetch_all(&*self.pool)
+        .fetch_all(&self.pool)
         .await
         {
             Ok(rows) => rows,

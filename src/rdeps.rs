@@ -5,6 +5,7 @@
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use ::udd::sqlx;
 use lru::LruCache;
 use tokio::sync::RwLock;
 
@@ -21,11 +22,6 @@ pub struct RdepsCache {
     pool: crate::udd::SharedPool,
     /// Map from package name to reverse dependency count. `None` means "looked up, not found".
     count_by_package: LruCache<String, Option<u32>>,
-}
-
-#[derive(sqlx::FromRow)]
-struct RdepsRow {
-    count: Option<i64>,
 }
 
 impl RdepsCache {
@@ -63,30 +59,23 @@ impl RdepsCache {
     }
 
     async fn fetch_rdeps_count(&mut self, package: &str) {
-        let row: Option<RdepsRow> = match sqlx::query_as(
-            "SELECT COUNT(DISTINCT source) AS count FROM all_packages \
+        let count: i64 = match sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT source) FROM all_packages \
              WHERE depends LIKE '%' || $1 || '%' AND release = 'sid'",
         )
         .bind(package)
-        .fetch_optional(&*self.pool)
+        .fetch_one(&self.pool)
         .await
         {
-            Ok(row) => row,
+            Ok(count) => count,
             Err(e) => {
                 tracing::warn!(package, error = %e, "UDD rdeps query failed");
                 return;
             }
         };
 
-        match row {
-            Some(RdepsRow { count: Some(n) }) => {
-                self.count_by_package
-                    .put(package.to_string(), u32::try_from(n).ok());
-            }
-            _ => {
-                self.count_by_package.put(package.to_string(), None);
-            }
-        }
+        self.count_by_package
+            .put(package.to_string(), u32::try_from(count).ok());
     }
 
     /// Insert a cached entry for testing purposes.
