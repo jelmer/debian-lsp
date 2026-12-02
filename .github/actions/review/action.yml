@@ -1,0 +1,104 @@
+---
+name: 'debian-lsp review'
+description: >-
+  Run debian-lsp check on a Debian source tree and post diagnostics as
+  reviewdog PR comments.
+
+inputs:
+  paths:
+    description: >-
+      Paths (files or directories) to check. Defaults to the debian/
+      directory in the repository root.
+    required: false
+    default: 'debian'
+  debian-lsp-version:
+    description: >-
+      Version of the debian-lsp release to download (without the leading
+      'v'). Defaults to the latest release.
+    required: false
+    default: 'latest'
+  reviewdog-version:
+    description: 'reviewdog version to install (passed to reviewdog-github-action).'
+    required: false
+    default: 'latest'
+  reporter:
+    description: >-
+      reviewdog reporter. One of github-pr-review, github-pr-check,
+      github-check, local.
+    required: false
+    default: 'github-pr-review'
+  level:
+    description: >-
+      Report level reported to reviewdog. One of info, warning, error.
+    required: false
+    default: 'warning'
+  filter-mode:
+    description: >-
+      reviewdog filter mode. One of added, diff_context, file, nofilter.
+    required: false
+    default: 'added'
+  fail-level:
+    description: >-
+      Exit with non-zero when findings at this level are reported.
+      Set to 'none' to never fail the job.
+    required: false
+    default: 'none'
+  github-token:
+    description: 'Token used by reviewdog to post comments.'
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install reviewdog
+      uses: reviewdog/action-setup@v1
+      with:
+        reviewdog_version: ${{ inputs.reviewdog-version }}
+
+    - name: Install debian-lsp
+      shell: bash
+      env:
+        VERSION: ${{ inputs.debian-lsp-version }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+        if [ "$VERSION" = "latest" ]; then
+          tag=$(gh api repos/jelmer/debian-lsp/releases/latest --jq .tag_name)
+        else
+          tag="v${VERSION}"
+        fi
+        case "$(uname -m)" in
+          x86_64)  asset=debian-lsp-x86_64-unknown-linux-gnu ;;
+          aarch64) asset=debian-lsp-aarch64-unknown-linux-gnu ;;
+          *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+        esac
+        mkdir -p "$RUNNER_TEMP/debian-lsp-bin"
+        gh release download "$tag" \
+          --repo jelmer/debian-lsp \
+          --pattern "$asset" \
+          --output "$RUNNER_TEMP/debian-lsp-bin/debian-lsp"
+        chmod +x "$RUNNER_TEMP/debian-lsp-bin/debian-lsp"
+        echo "$RUNNER_TEMP/debian-lsp-bin" >> "$GITHUB_PATH"
+
+    - name: Run debian-lsp and report with reviewdog
+      shell: bash
+      env:
+        REVIEWDOG_GITHUB_API_TOKEN: ${{ inputs.github-token }}
+        PATHS: ${{ inputs.paths }}
+        REPORTER: ${{ inputs.reporter }}
+        LEVEL: ${{ inputs.level }}
+        FILTER_MODE: ${{ inputs.filter-mode }}
+        FAIL_LEVEL: ${{ inputs.fail-level }}
+      run: |
+        set -euo pipefail
+        # debian-lsp check exits non-zero when it finds errors. Pipe its
+        # stdout to reviewdog regardless so warnings still land on the PR.
+        debian-lsp check --rdjsonl $PATHS \
+          | reviewdog \
+              -f=rdjsonl \
+              -name=debian-lsp \
+              -reporter="$REPORTER" \
+              -level="$LEVEL" \
+              -filter-mode="$FILTER_MODE" \
+              -fail-level="$FAIL_LEVEL"
