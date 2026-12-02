@@ -1,0 +1,82 @@
+# Reusable GitLab CI job template that posts debian-lsp diagnostics as
+# merge-request discussions via reviewdog.
+#
+# Usage in a downstream `.gitlab-ci.yml`:
+#
+#   include:
+#     - project: 'jelmer/debian-lsp'
+#       ref: main
+#       file: '/.gitlab/ci/debian-lsp-review.yml'
+#
+#   debian-lsp-review:
+#     extends: .debian-lsp-review
+#     variables:
+#       DEBIAN_LSP_PATHS: debian
+#
+# Required CI/CD variables:
+#   REVIEWDOG_GITLAB_API_TOKEN  Project or group token with api scope,
+#                               used by reviewdog to post MR discussions.
+#
+# Configurable variables (override via `variables:` in the including job):
+#   DEBIAN_LSP_VERSION    Release tag to download (without leading 'v').
+#                         Default: 'latest'.
+#   DEBIAN_LSP_PATHS      Space-separated paths to check. Default: 'debian'.
+#   REVIEWDOG_VERSION     reviewdog release to install. Default: 'latest'.
+#   REVIEWDOG_REPORTER    reviewdog -reporter value. Default:
+#                         'gitlab-mr-discussion'. Use 'local' for CLI output.
+#   REVIEWDOG_LEVEL       reviewdog -level value. Default: 'warning'.
+#   REVIEWDOG_FILTER_MODE reviewdog -filter-mode value. Default: 'added'.
+#   REVIEWDOG_FAIL_LEVEL  reviewdog -fail-level value. Default: 'none'.
+#
+# The template runs only on merge-request pipelines by default; override
+# `rules:` in the extending job to change that.
+
+.debian-lsp-review:
+  image: debian:stable-slim
+  variables:
+    DEBIAN_LSP_VERSION: "latest"
+    DEBIAN_LSP_PATHS: "debian"
+    REVIEWDOG_VERSION: "latest"
+    REVIEWDOG_REPORTER: "gitlab-mr-discussion"
+    REVIEWDOG_LEVEL: "warning"
+    REVIEWDOG_FILTER_MODE: "added"
+    REVIEWDOG_FAIL_LEVEL: "none"
+    CI_API_V4_URL: "${CI_API_V4_URL}"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends ca-certificates curl jq
+    - |
+      set -eu
+      ARCH=$(uname -m)
+      case "$ARCH" in
+        x86_64)  ASSET=debian-lsp-linux-x64 ;;
+        aarch64) ASSET=debian-lsp-linux-arm64 ;;
+        *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
+      esac
+      if [ "$DEBIAN_LSP_VERSION" = "latest" ]; then
+        TAG=$(curl -fsSL https://api.github.com/repos/jelmer/debian-lsp/releases/latest | jq -r .tag_name)
+      else
+        TAG="v${DEBIAN_LSP_VERSION}"
+      fi
+      curl -fsSL -o /usr/local/bin/debian-lsp \
+        "https://github.com/jelmer/debian-lsp/releases/download/${TAG}/${ASSET}"
+      chmod +x /usr/local/bin/debian-lsp
+    - |
+      set -eu
+      curl -fsSL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh \
+        | sh -s -- -b /usr/local/bin "${REVIEWDOG_VERSION}"
+  script:
+    - |
+      set -eu
+      # debian-lsp check exits non-zero when errors are found; pipe its
+      # stdout to reviewdog regardless so warnings still reach the MR.
+      debian-lsp check --rdjsonl ${DEBIAN_LSP_PATHS} \
+        | reviewdog \
+            -f=rdjsonl \
+            -name=debian-lsp \
+            -reporter="${REVIEWDOG_REPORTER}" \
+            -level="${REVIEWDOG_LEVEL}" \
+            -filter-mode="${REVIEWDOG_FILTER_MODE}" \
+            -fail-level="${REVIEWDOG_FAIL_LEVEL}"
