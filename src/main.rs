@@ -62,6 +62,7 @@ mod phase;
 mod popcon;
 mod position;
 mod rdeps;
+mod rdjsonl;
 mod rules;
 #[cfg(feature = "scip")]
 mod scip;
@@ -3199,6 +3200,8 @@ enum Command {
     ///
     /// Default output is gcc-style: filename:line: severity: message.
     /// With `--sarif`, results are emitted as a SARIF 2.1.0 JSON log instead.
+    /// With `--rdjsonl`, results are emitted as reviewdog rdjsonl, one JSON
+    /// object per line, suitable for piping into `reviewdog -f=rdjsonl`.
     /// Paths can be files or directories; directories are walked recursively
     /// and any recognized Debian files are checked.
     Check {
@@ -3206,8 +3209,12 @@ enum Command {
         paths: Vec<std::path::PathBuf>,
 
         /// Emit results as SARIF 2.1.0 JSON on stdout instead of gcc-style lines.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "rdjsonl")]
         sarif: bool,
+
+        /// Emit results as reviewdog rdjsonl (one JSON object per line).
+        #[arg(long)]
+        rdjsonl: bool,
 
         /// Skip the multiarch-hints detector. The detector fetches a hints
         /// feed from the network (cached on disk after the first call);
@@ -3277,17 +3284,27 @@ fn collect_files_recursive(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     files
 }
 
+/// Output format selected on the `check` command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckOutputFormat {
+    /// gcc-style `path:line:col: severity: message` lines.
+    Gcc,
+    /// SARIF 2.1.0 JSON log emitted at the end of the run.
+    Sarif,
+    /// reviewdog rdjsonl: one JSON object per line, streamed per diagnostic.
+    Rdjsonl,
+}
+
 /// Run one-off diagnostics on the given paths.
 ///
 /// Paths can be files or directories. Directories are walked recursively
 /// and any recognized Debian files found within are checked. Output format
-/// is selected by `sarif`: gcc-style lines when false, a SARIF 2.1.0 JSON
-/// log when true.
+/// is selected by `format`.
 ///
 /// Returns the number of errors found (for the exit code).
 async fn run_check(
     paths: &[std::path::PathBuf],
-    sarif: bool,
+    format: CheckOutputFormat,
     #[cfg(feature = "multiarch-hints")] enable_multiarch_hints: bool,
 ) -> i32 {
     let mut workspace = Workspace::new();
@@ -3391,24 +3408,36 @@ async fn run_check(
             if severity == "error" {
                 error_count += 1;
             }
-            if sarif {
-                sarif_results.push(diagnostic_to_sarif_result(path, diag));
-            } else {
-                let line = diag.range.start.line + 1; // LSP lines are 0-based
-                let col = diag.range.start.character + 1;
-                println!(
-                    "{}:{}:{}: {}: {}",
-                    path.display(),
-                    line,
-                    col,
-                    severity,
-                    diag.message
-                );
+            match format {
+                CheckOutputFormat::Sarif => {
+                    sarif_results.push(diagnostic_to_sarif_result(path, diag));
+                }
+                CheckOutputFormat::Rdjsonl => {
+                    match serde_json::to_string(&diagnostic_to_rdjsonl(path, diag)) {
+                        Ok(s) => println!("{}", s),
+                        Err(e) => {
+                            eprintln!("error: failed to serialize rdjsonl entry: {}", e);
+                            error_count = error_count.max(1);
+                        }
+                    }
+                }
+                CheckOutputFormat::Gcc => {
+                    let line = diag.range.start.line + 1; // LSP lines are 0-based
+                    let col = diag.range.start.character + 1;
+                    println!(
+                        "{}:{}:{}: {}: {}",
+                        path.display(),
+                        line,
+                        col,
+                        severity,
+                        diag.message
+                    );
+                }
             }
         }
     }
 
-    if sarif {
+    if format == CheckOutputFormat::Sarif {
         let log = sarif_log(sarif_results);
         match serde_json::to_string_pretty(&log) {
             Ok(s) => println!("{}", s),
@@ -3486,6 +3515,67 @@ fn sarif_log(results: Vec<serde_json::Value>) -> serde_json::Value {
             "results": results,
         }],
     })
+}
+
+/// reviewdog rdjsonl severity for an LSP diagnostic.
+fn rdjsonl_severity(severity: Option<DiagnosticSeverity>) -> rdjsonl::Severity {
+    match severity {
+        Some(DiagnosticSeverity::ERROR) => rdjsonl::Severity::Error,
+        Some(DiagnosticSeverity::WARNING) => rdjsonl::Severity::Warning,
+        Some(DiagnosticSeverity::INFORMATION) | Some(DiagnosticSeverity::HINT) => {
+            rdjsonl::Severity::Info
+        }
+        _ => rdjsonl::Severity::Warning,
+    }
+}
+
+/// Convert a 0-based LSP range to the 1-based rdjsonl range.
+fn lsp_range_to_rdjsonl(r: Range) -> rdjsonl::Range {
+    rdjsonl::Range {
+        start: rdjsonl::Position {
+            line: r.start.line + 1,
+            column: r.start.character + 1,
+        },
+        end: rdjsonl::Position {
+            line: r.end.line + 1,
+            column: r.end.character + 1,
+        },
+    }
+}
+
+/// Convert a single LSP `Diagnostic` to a reviewdog rdjsonl entry.
+///
+/// Paths are emitted relative to the current directory when possible so that
+/// reviewdog can match them against the files in the PR diff. The rdjsonl
+/// range uses 1-based lines and columns, mirroring the SARIF conversion.
+fn diagnostic_to_rdjsonl(path: &std::path::Path, diag: &Diagnostic) -> rdjsonl::Diagnostic {
+    let rel_path = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| path.strip_prefix(&cwd).ok().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| path.to_path_buf());
+
+    let code = diag.code.as_ref().map(|c| rdjsonl::Code {
+        value: match c {
+            NumberOrString::Number(n) => n.to_string(),
+            NumberOrString::String(s) => s.clone(),
+        },
+        url: String::new(),
+    });
+
+    rdjsonl::Diagnostic {
+        message: diag.message.clone(),
+        location: Some(rdjsonl::Location {
+            path: rel_path.display().to_string(),
+            range: Some(lsp_range_to_rdjsonl(diag.range)),
+        }),
+        severity: rdjsonl_severity(diag.severity),
+        source: Some(rdjsonl::Source {
+            name: "debian-lsp".into(),
+            url: "https://github.com/jelmer/debian-lsp".into(),
+        }),
+        code,
+        ..Default::default()
+    }
 }
 
 /// Build a SCIP index for the source tree at `root` and write it to `output`.
@@ -3669,6 +3759,7 @@ async fn main() {
         Some(Command::Check {
             paths,
             sarif,
+            rdjsonl,
             #[cfg(feature = "multiarch-hints")]
             no_multiarch_hints,
         }) => {
@@ -3682,9 +3773,16 @@ async fn main() {
                 .with_target(false)
                 .compact()
                 .init();
+            let format = if sarif {
+                CheckOutputFormat::Sarif
+            } else if rdjsonl {
+                CheckOutputFormat::Rdjsonl
+            } else {
+                CheckOutputFormat::Gcc
+            };
             let errors = run_check(
                 &paths,
-                sarif,
+                format,
                 #[cfg(feature = "multiarch-hints")]
                 !no_multiarch_hints,
             )
@@ -3768,6 +3866,65 @@ async fn main() {
 #[cfg(test)]
 mod main_tests {
     use super::*;
+
+    #[test]
+    fn test_diagnostic_to_rdjsonl_basic() {
+        let diag = Diagnostic {
+            range: Range::new(Position::new(2, 4), Position::new(2, 10)),
+            severity: Some(DiagnosticSeverity::WARNING),
+            code: Some(NumberOrString::String("field-casing".into())),
+            source: Some("debian-lsp".into()),
+            message: "Field name 'source' should be 'Source'".into(),
+            ..Default::default()
+        };
+        let entry = diagnostic_to_rdjsonl(std::path::Path::new("debian/control"), &diag);
+
+        assert_eq!(entry.severity, rdjsonl::Severity::Warning);
+        assert_eq!(entry.message, "Field name 'source' should be 'Source'");
+        assert_eq!(entry.source.as_ref().unwrap().name, "debian-lsp");
+        let loc = entry.location.as_ref().unwrap();
+        assert_eq!(loc.path, "debian/control");
+        let range = loc.range.unwrap();
+        assert_eq!(range.start.line, 3);
+        assert_eq!(range.start.column, 5);
+        assert_eq!(range.end.line, 3);
+        assert_eq!(range.end.column, 11);
+        assert_eq!(entry.code.as_ref().unwrap().value, "field-casing");
+    }
+
+    #[test]
+    fn test_diagnostic_to_rdjsonl_without_code() {
+        let diag = Diagnostic {
+            range: Range::new(Position::new(0, 0), Position::new(0, 1)),
+            severity: Some(DiagnosticSeverity::ERROR),
+            message: "boom".into(),
+            ..Default::default()
+        };
+        let entry = diagnostic_to_rdjsonl(std::path::Path::new("x"), &diag);
+        assert_eq!(entry.severity, rdjsonl::Severity::Error);
+        assert!(entry.code.is_none());
+    }
+
+    #[test]
+    fn test_rdjsonl_severity_mapping() {
+        assert_eq!(
+            rdjsonl_severity(Some(DiagnosticSeverity::ERROR)),
+            rdjsonl::Severity::Error
+        );
+        assert_eq!(
+            rdjsonl_severity(Some(DiagnosticSeverity::WARNING)),
+            rdjsonl::Severity::Warning
+        );
+        assert_eq!(
+            rdjsonl_severity(Some(DiagnosticSeverity::INFORMATION)),
+            rdjsonl::Severity::Info
+        );
+        assert_eq!(
+            rdjsonl_severity(Some(DiagnosticSeverity::HINT)),
+            rdjsonl::Severity::Info
+        );
+        assert_eq!(rdjsonl_severity(None), rdjsonl::Severity::Warning);
+    }
 
     #[test]
     fn test_completion_returns_control_completions() {
