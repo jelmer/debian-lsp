@@ -29,6 +29,21 @@ jobs:
 
 ## Inputs
 
+The `reporter` input controls where diagnostics end up. `github-pr-review`
+posts them as inline review comments on the pull request, `github-pr-check`
+and `github-check` surface them under the Checks tab instead of as comments,
+and `local` just prints to stdout (useful when running the action by hand).
+
+The `filter-mode` input controls which diagnostics are reported. `added`
+only reports findings on lines the PR adds or modifies, `diff_context`
+widens that to lines near the diff, `file` reports any finding in a file
+the PR touches, and `nofilter` reports everything regardless of the diff.
+
+The `fail-level` input decides when a finding should fail the job. Set it
+to `any`, `info`, `warning` or `error` to fail as soon as a diagnostic of
+that severity or higher is reported; the default `none` lets the job pass
+even when diagnostics are posted.
+
 | Input                | Default               | Notes                                                                                   |
 | -------------------- | --------------------- | --------------------------------------------------------------------------------------- |
 | `paths`              | `debian`              | Files or directories to check. Space-separated.                                         |
