@@ -1,8 +1,7 @@
 # debian-lsp review action
 
 A composite GitHub Action that runs `debian-lsp check` on a Debian source
-tree and posts the resulting diagnostics as PR comments via
-[reviewdog](https://github.com/reviewdog/reviewdog).
+tree and posts the resulting diagnostics as PR comments.
 
 ## Usage
 
@@ -20,6 +19,7 @@ permissions:
 jobs:
   review:
     runs-on: ubuntu-latest
+    container: debian:unstable
     steps:
       - uses: actions/checkout@v7
       - uses: jelmer/debian-lsp/.github/actions/review@main
@@ -39,11 +39,3 @@ jobs:
 | `filter-mode`        | `added`               | One of `added`, `diff_context`, `file`, `nofilter`.                                     |
 | `fail-level`         | `none`                | Exit code gate. `none` means the job never fails on findings.                           |
 | `github-token`       | `${{ github.token }}` | Token used to download the `debian-lsp` release asset and to post review comments.     |
-
-## How it works
-
-1. Installs `reviewdog` via `reviewdog/action-setup`.
-2. Downloads the matching `debian-lsp` binary from the GitHub release page.
-   Linux `x86_64` and `aarch64` runners are supported.
-3. Runs `debian-lsp check --rdjsonl <paths>` and pipes the output to
-   `reviewdog -f=rdjsonl`.
