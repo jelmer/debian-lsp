@@ -69,8 +69,8 @@ runs:
           tag="v${VERSION}"
         fi
         case "$(uname -m)" in
-          x86_64)  asset=debian-lsp-x86_64-unknown-linux-gnu ;;
-          aarch64) asset=debian-lsp-aarch64-unknown-linux-gnu ;;
+          x86_64)  asset=debian-lsp-linux-x64 ;;
+          aarch64) asset=debian-lsp-linux-arm64 ;;
           *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
         esac
         mkdir -p "$RUNNER_TEMP/debian-lsp-bin"
