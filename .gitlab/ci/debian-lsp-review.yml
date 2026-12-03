@@ -1,0 +1,63 @@
+# Reusable GitLab CI job template that posts debian-lsp diagnostics as
+# merge-request discussions via reviewdog.
+#
+# See .gitlab/ci/README.md for usage, required CI/CD variables and the
+# full list of configurable variables.
+
+.debian-lsp-review:
+  image: debian:trixie-slim
+  variables:
+    DEBIAN_LSP_VERSION: "0.1.12"
+    DEBIAN_LSP_PATHS: "debian"
+    REVIEWDOG_VERSION: ""
+    REVIEWDOG_REPORTER: "gitlab-mr-discussion"
+    REVIEWDOG_LEVEL: "warning"
+    REVIEWDOG_FILTER_MODE: "added"
+    REVIEWDOG_FAIL_LEVEL: "none"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends ca-certificates curl jq
+    - |
+      set -eu
+      ARCH=$(uname -m)
+      case "$ARCH" in
+        x86_64)  ASSET=debian-lsp-x86_64-unknown-linux-gnu ;;
+        aarch64) ASSET=debian-lsp-aarch64-unknown-linux-gnu ;;
+        *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
+      esac
+      if [ "$DEBIAN_LSP_VERSION" = "latest" ]; then
+        TAG=$(curl -fsSL https://api.github.com/repos/jelmer/debian-lsp/releases/latest | jq -r .tag_name)
+      else
+        TAG="v${DEBIAN_LSP_VERSION}"
+      fi
+      curl -fsSL -o /usr/local/bin/debian-lsp \
+        "https://github.com/jelmer/debian-lsp/releases/download/${TAG}/${ASSET}"
+      chmod +x /usr/local/bin/debian-lsp
+    - |
+      set -eu
+      curl -fsSL https://raw.githubusercontent.com/reviewdog/reviewdog/master/install.sh \
+        | sh -s -- -b /usr/local/bin ${REVIEWDOG_VERSION}
+  script:
+    - |
+      set -u
+      # debian-lsp check exits 1 when it finds errors; anything else
+      # (segfault, panic, missing lib) is a real failure. Capture
+      # PIPESTATUS so the pipe doesn't swallow it, and let reviewdog's
+      # -fail-level drive the final exit code otherwise.
+      debian-lsp check --rdjsonl ${DEBIAN_LSP_PATHS} \
+        | reviewdog \
+            -f=rdjsonl \
+            -name=debian-lsp \
+            -reporter="${REVIEWDOG_REPORTER}" \
+            -level="${REVIEWDOG_LEVEL}" \
+            -filter-mode="${REVIEWDOG_FILTER_MODE}" \
+            -fail-level="${REVIEWDOG_FAIL_LEVEL}"
+      lsp_rc=${PIPESTATUS[0]}
+      rd_rc=${PIPESTATUS[1]}
+      if [ "$lsp_rc" -gt 1 ]; then
+        echo "debian-lsp check exited with $lsp_rc" >&2
+        exit "$lsp_rc"
+      fi
+      exit "$rd_rc"
