@@ -10,6 +10,7 @@ pub mod semantic;
 #[cfg(feature = "spellcheck")]
 pub mod spelling;
 pub mod symbols;
+pub mod year_bump;
 
 pub use actions::*;
 pub use code_lens::generate_code_lenses;
