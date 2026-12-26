@@ -39,36 +39,33 @@ pub fn find_all_issues(
     }
 
     // Add field casing issues
-    if let Ok(control) = parsed.clone().to_result() {
-        for paragraph in control.as_deb822().paragraphs() {
-            for entry in paragraph.entries() {
-                let entry_range = entry.text_range();
+    let control = parsed.tree();
+    for paragraph in control.as_deb822().paragraphs() {
+        for entry in paragraph.entries() {
+            let entry_range = entry.text_range();
 
-                // If a range is specified, check if this entry is within it
-                if let Some(filter_range) = range {
-                    if entry_range.start() >= filter_range.end()
-                        || entry_range.end() <= filter_range.start()
-                    {
-                        continue; // Skip entries outside the range
-                    }
+            // If a range is specified, check if this entry is within it
+            if let Some(filter_range) = range {
+                if entry_range.start() >= filter_range.end()
+                    || entry_range.end() <= filter_range.start()
+                {
+                    continue; // Skip entries outside the range
                 }
+            }
 
-                if let Some(field_name) = entry.key() {
-                    if let Some(standard_name) =
-                        crate::control::get_standard_field_name(&field_name)
-                    {
-                        if field_name != standard_name {
-                            let field_range = TextRange::new(
-                                entry_range.start(),
-                                entry_range.start() + text_size::TextSize::of(field_name.as_str()),
-                            );
+            if let Some(field_name) = entry.key() {
+                if let Some(standard_name) = crate::control::get_standard_field_name(&field_name) {
+                    if field_name != standard_name {
+                        let field_range = TextRange::new(
+                            entry_range.start(),
+                            entry_range.start() + text_size::TextSize::of(field_name.as_str()),
+                        );
 
-                            issues.push(DiagnosticIssue::FieldCasing(FieldCasingIssue {
-                                field_name,
-                                standard_name: standard_name.to_string(),
-                                field_range,
-                            }));
-                        }
+                        issues.push(DiagnosticIssue::FieldCasing(FieldCasingIssue {
+                            field_name,
+                            standard_name: standard_name.to_string(),
+                            field_range,
+                        }));
                     }
                 }
             }
@@ -175,5 +172,25 @@ mod tests {
 
         let issues = find_all_issues(&parsed, None);
         assert!(!issues.is_empty());
+    }
+
+    #[test]
+    fn test_casing_reported_despite_parse_error() {
+        let mut workspace = Workspace::new();
+        let url = str::parse("file:///debian/control").unwrap();
+        let content = "source: test-package\nMaintainer: Test <test@example.com>\n\nPackage: test-package\nArchitecture: amd64\nbroken line\nDescription: A test package\n";
+        let file = workspace.update_file(url, content.to_string());
+        let parsed = workspace.get_parsed_control(file);
+
+        let issues = find_all_issues(&parsed, None);
+        assert_eq!(issues.len(), 2);
+        assert!(matches!(issues[0], DiagnosticIssue::ParseError { .. }));
+        match &issues[1] {
+            DiagnosticIssue::FieldCasing(casing) => {
+                assert_eq!(casing.field_name, "source");
+                assert_eq!(casing.standard_name, "Source");
+            }
+            other => panic!("expected a casing issue, got {other:?}"),
+        }
     }
 }
