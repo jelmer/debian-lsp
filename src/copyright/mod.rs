@@ -6,6 +6,7 @@ pub mod detection;
 pub mod document_link;
 pub mod fields;
 pub mod hover;
+pub mod rename;
 pub mod semantic;
 #[cfg(feature = "spellcheck")]
 pub mod spelling;
