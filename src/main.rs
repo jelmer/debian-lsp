@@ -2023,6 +2023,22 @@ impl LanguageServer for Backend {
             None => return Ok(None),
         };
 
+        if file_info.file_type == FileType::Copyright {
+            let source_text = workspace.source_text(file_info.source_file);
+            let idx = workspace.get_line_index(file_info.source_file);
+            let src = Source::new(&source_text, &idx);
+            let parsed = workspace.get_parsed_copyright(file_info.source_file);
+
+            return Ok(
+                copyright::rename::license_at_position(&parsed, src, params.position).map(
+                    |(placeholder, range)| PrepareRenameResponse::RangeWithPlaceholder {
+                        range,
+                        placeholder,
+                    },
+                ),
+            );
+        }
+
         if file_info.file_type != FileType::Control {
             return Ok(None);
         }
@@ -2052,6 +2068,30 @@ impl LanguageServer for Backend {
             Some(info) => info,
             None => return Ok(None),
         };
+
+        if file_info.file_type == FileType::Copyright {
+            let source_text = workspace.source_text(file_info.source_file);
+            let idx = workspace.get_line_index(file_info.source_file);
+            let src = Source::new(&source_text, &idx);
+            let parsed = workspace.get_parsed_copyright(file_info.source_file);
+
+            return Ok(copyright::rename::rename_license(
+                &parsed,
+                src,
+                params.text_document_position.position,
+                &params.new_name,
+            )
+            .map(|edits| WorkspaceEdit {
+                document_changes: Some(DocumentChanges::Edits(vec![TextDocumentEdit {
+                    text_document: OptionalVersionedTextDocumentIdentifier {
+                        uri: uri.clone(),
+                        version: None,
+                    },
+                    edits: edits.into_iter().map(OneOf::Left).collect(),
+                }])),
+                ..Default::default()
+            }));
+        }
 
         if file_info.file_type != FileType::Control {
             return Ok(None);
